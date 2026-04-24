@@ -1,0 +1,142 @@
+/* eslint-disable @typescript-eslint/no-unused-vars */
+import httpStatus from 'http-status';
+import { AppError } from '../../error/AppError';
+import { TLoginUser } from './auth.interface';
+import { createToken } from './auth.utils';
+import config from '../../config';
+import bcrypt from 'bcrypt';
+import jwt, { JwtPayload } from 'jsonwebtoken';
+import { User } from '../user/user.model';
+
+const loginUser = async (payload: TLoginUser) => {
+  const user = await User.isUserExistsByCredential(payload.credential);
+  console.log('check user ', user);
+
+  if (!user) {
+    throw new AppError(httpStatus.NOT_FOUND, 'User not found');
+  }
+
+  if (user.isDeleted) {
+    throw new AppError(httpStatus.FORBIDDEN, 'This account has been deleted!');
+  }
+
+  const isPasswordValid = await User.isPasswordMatched(
+    payload.password,
+    user.password,
+  );
+
+  if (!isPasswordValid) {
+    throw new AppError(httpStatus.FORBIDDEN, 'Password does not match');
+  }
+
+  const JwtPayload = {
+    userId: user.userId,
+    role: user.role,
+    email: user.email,
+  };
+
+  const accessToken = createToken(
+    JwtPayload,
+    config.jwt_access_secret as string,
+    config.jwt_access_expires_in as string,
+  );
+
+  const refreshToken = createToken(
+    JwtPayload,
+    config.jwt_refresh_secret as string,
+    config.jwt_refresh_expires_in as string,
+  );
+
+  return {
+    accessToken,
+    refreshToken,
+    user: {
+      userId: user.userId,
+      email: user.email,
+      name: user.name,
+      role: user.role,
+    },
+  };
+};
+
+const refreshToken = async (token: string) => {
+  if (!token) {
+    throw new AppError(httpStatus.UNAUTHORIZED, 'Refresh token not found!');
+  }
+
+  let decoded: JwtPayload;
+  try {
+    decoded = jwt.verify(
+      token,
+      config.jwt_refresh_secret as string,
+    ) as JwtPayload;
+  } catch {
+    throw new AppError(
+      httpStatus.UNAUTHORIZED,
+      'Invalid or expired refresh token!',
+    );
+  }
+
+  const user = await User.findOne({ userId: decoded.userId });
+  if (!user || user.isDeleted) {
+    throw new AppError(httpStatus.NOT_FOUND, 'User not found!');
+  }
+
+  const jwtPayload = {
+    userId: user.userId,
+    role: user.role,
+    email: user.email,
+  };
+
+  const accessToken = createToken(
+    jwtPayload,
+    config.jwt_access_secret as string,
+    config.jwt_access_expires_in as string,
+  );
+
+  return { accessToken };
+};
+const changePassword = async (
+  userData: JwtPayload,
+  payload: { oldPassword: string; newPassword: string },
+) => {
+  const user = await User.isUserExistsByCredential(userData.userId);
+
+  if (!user) {
+    throw new AppError(httpStatus.NOT_FOUND, 'This user is not found ');
+  }
+
+  const isDeleted = user?.isDeleted;
+  if (isDeleted) {
+    throw new AppError(httpStatus.NOT_FOUND, 'This user is deleted!');
+  }
+
+  if (!(await User.isPasswordMatched(payload?.oldPassword, user?.password))) {
+    throw new AppError(httpStatus.FORBIDDEN, 'Password do not matched');
+  }
+
+  const newHashedPassword = await bcrypt.hash(
+    payload.newPassword,
+    Number(config.bcrypt_salt_round),
+  );
+
+  const result = await User.findOneAndUpdate(
+    {
+      id: userData.userId,
+      role: userData.role,
+    },
+    {
+      password: newHashedPassword,
+      needsPasswordChange: false,
+      passwordChangedAt: new Date(),
+    },
+  );
+
+  return result;
+};
+
+export const AuthServices = {
+  loginUser,
+  changePassword,
+  refreshToken,
+};
